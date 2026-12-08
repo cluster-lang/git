@@ -1,12 +1,17 @@
 [package]
-name = "cluster-git"
-version = "1.0.0"
-authors = ["zk-mohammad <zk-mohammad@proton.me>"]
-edition = "2026"
-license = "CCFL-2.0"
-description = "Pure native distributed version control system matching Git wire and object storage specifications."
-
-[build]
+name = "git"
+version = "2.48.0-cluster-ir"
 entry = "src/main.cl"
-optimization = "O3"
-target = "native"
+ir_pipeline = "cluster-anything (CIR + LLVM IR -> cl-il lift)"
+
+[dependencies]
+crypto = "std/crypto"
+compress = "std/compress"
+fs = "std/fs"
+
+[ir_lifted_modules]
+varint = "src/ir/varint.cl"
+hex_ll = "src/ir/hex_ll.cl"
+sha256 = "src/ir/sha256.cl"
+levenshtein = "src/ir/levenshtein.cl"
+linear_assignment = "src/ir/linear_assignment.cl"

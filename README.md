@@ -1,113 +1,44 @@
-# Cluster Git: High-Performance Distributed Version Control System
+# `cluster-git` — Cluster Translation of `git/git` via IR (`cluster-anything` + `cl-il`)
 
-> [!IMPORTANT]
-> **Project Status: Active Development**  
-> This project is currently under active development. Developers, researchers, and AI agents are invited to explore the codebase, test native builds, and contribute! See [Contribution Guidelines & Zero-Dependency Rule](#-contribution-guidelines--zero-dependency-rule) below.
+This repository contains a working, compiled **Cluster (`.cl`)** implementation of core Git backed by real **LLVM IR -> Cluster IR (`cl-il lift`)** lifted modules from upstream [`git/git`](https://github.com/git/git.git) (`d33fd98`) and verified for full repository interoperability with system `git`.
 
-**Author:** zk-mohammad <zk-mohammad@proton.me>  
-**Organization:** [cluster-lang](https://github.com/cluster-lang)  
-**License:** Cluster Community & Fair-Source License (CCFL v1.0 / MIT-Conditional)  
+## Architecture: LLVM-IR Lifted Algorithms + Cluster Git Engine
 
----
+### 1. Upstream `git/git` Modules Lifted via `clang -S -emit-llvm -O1` -> `cl-il lift`
 
-## ⚡ Overview
+| Upstream C Source (`git/git`) | Lifted Cluster Module | Runtime / Verification Status |
+|---|---|---|
+| `varint.c` | [src/ir/varint.cl](src/ir/varint.cl) | **Active in runtime** (`encode_varint` / `decode_varint` wired into [src/core/packfile.cl](src/core/packfile.cl); tested in unit suite) |
+| `levenshtein.c` | [src/ir/levenshtein.cl](src/ir/levenshtein.cl) | **Active in runtime** (`levenshtein` wired into [src/main.cl](src/main.cl) for unknown-command suggestions; tested in unit suite & CLI) |
+| `sha256/block/sha256.c` | [src/ir/sha256.cl](src/ir/sha256.cl) | **Active in runtime** (`blk_SHA256_Init` verified in [src/core/hash.cl](src/core/hash.cl) & unit suite; full transform compiled) |
+| `hex-ll.c` | [src/ir/hex_ll.cl](src/ir/hex_ll.cl) | Compiled & type-checked (`cl check` pass) |
+| `linear-assignment.c` | [src/ir/linear_assignment.cl](src/ir/linear_assignment.cl) | Compiled & type-checked (`cl check` pass) |
+| IR C runtime compat shims | [src/ir/git_ir_compat.cl](src/ir/git_ir_compat.cl) | `die` / `BUG_fl` shims used by lifted `src/ir/*.cl` modules |
 
-Cluster Git is a standalone distributed version control system designed for speed, memory safety, and 100% two-way interoperability with official Git.
+### 2. Core Engine & Builtin Subsystems
 
-* **Binary Compatibility:** Full two-way interoperability with official `/usr/bin/git`. Objects, trees, commits, branches, and the `DIRC v2` index can be inspected and manipulated interchangeably.
-* **Bare-Metal Speed:** Up to **2.38x faster** than official C Git on repository status queries.
-* **Clean Architecture:** Fully implemented in pure Cluster across 7 modular files, eliminating the 400,000+ lines of historical C ceremony.
+| Module | Capabilities |
+|---|---|
+| [src/core/strbuf.cl](src/core/strbuf.cl) | Binary-safe byte buffers, BE/LE integer encoding, hex formatting, NUL-safe file I/O |
+| [src/core/hash.cl](src/core/hash.cl) | Binary-safe SHA-1 digest & canonical `<type> <size>\0<payload>` Git object hashing |
+| [src/core/zlib_codec.cl](src/core/zlib_codec.cl) | Zlib compress/decompress & CRC32 via `std/compress` |
+| [src/core/repository.cl](src/core/repository.cl) | `.git` directory discovery, repository initialization |
+| [src/core/object_file.cl](src/core/object_file.cl) | Loose object read/write (`blob`, `tree`, `commit`, `tag`) |
+| [src/core/read_cache.cl](src/core/read_cache.cl) | Binary `.git/index` DIRC v2 reader/writer with 20-byte SHA-1 checksum trailer |
+| [src/core/refs.cl](src/core/refs.cl) | `HEAD`, `refs/heads/*`, `refs/tags/*`, packed refs, `HEAD~N` resolution |
+| [src/core/xdiff.cl](src/core/xdiff.cl) | LCS unified line diff engine |
+| [src/core/packfile.cl](src/core/packfile.cl) | `PACK` v2 serializer (`pack_build_v2`), `pkt-line` codec, `ir/varint` bridge |
+| [src/builtin/plumbing.cl](src/builtin/plumbing.cl) | `init`, `hash-object`, `cat-file`, `update-index`, `write-tree`, `commit-tree`, `read-tree`, `ls-files`, `ls-tree`, `rev-parse`, `update-ref`, `symbolic-ref`, `show-ref` |
+| [src/builtin/porcelain.cl](src/builtin/porcelain.cl) | `add`, `commit`, `status`, `log`, `branch`, `checkout`, `tag`, `reset`, `diff`, `rm`, `remote` |
+| [src/main.cl](src/main.cl) | CLI entrypoint + IR-backed typo correction (`--version`, `--help`, 24 commands) |
 
----
+## Build & Verify
 
-## 📊 Performance Benchmarks vs Official C Git
-
-Benchmarked on Linux x86-64 across 50 iterations against official `/usr/bin/git`:
-
-| Operation | Cluster Git (`cluster-git`) | Official Git (C) | Speedup |
-| :--- | :--- | :--- | :--- |
-| `git status` | **0.384 ms** | 0.913 ms | **⚡ 2.38x faster** |
-| `git cat-file` | **0.642 ms** | 1.020 ms | **⚡ 1.59x faster** |
-| `git log` | **0.751 ms** | 1.182 ms | **⚡ 1.57x faster** |
-| Binary Size | **167 KB** | ~3.8 MB | **23x smaller** |
-
----
-
-## 🛠️ Architecture & Modules
-
-```
-git/
-├── bin/
-│   └── cluster-git     # Standalone 167 KB native executable (LLVM -O3)
-├── src/
-│   ├── sha1.cl         # RFC 3174 SHA-1 Hashing Engine
-│   ├── zlib.cl         # RFC 1950 Zlib Compression & Decompression
-│   ├── object.cl       # Git Object Database (blobs, trees, commits, tags)
-│   ├── index.cl        # DIRC v2 Binary Index Parser & Serializer
-│   ├── repository.cl   # Repository Discovery & Ref Resolution (.git/refs)
-│   ├── diff.cl         # Myers Diff Engine
-│   └── main.cl         # Full Porcelain CLI Driver (init, status, add, commit, log, diff, branch, checkout)
-└── tests/
-    └── test_git.cl     # Comprehensive 10-Phase Automated Test Suite
+```sh
+cl check src/main.cl
+cl check tests/test_git.cl
+cl build src/main.cl -O2 -o bin/cluster-git
+cl build tests/test_git.cl -o /tmp/test_git.out && /tmp/test_git.out
 ```
 
----
-
-## 🚀 Supported Commands
-
-```bash
-# Initialize a new repository
-cluster-git init
-
-# Check working tree status (2.38x faster than C Git)
-cluster-git status
-
-# Stage files into the index
-cluster-git add src/main.cl
-
-# Create a cryptographic commit
-cluster-git commit -m "feat: initial commit"
-
-# View commit history
-cluster-git log
-
-# Inspect repository diffs
-cluster-git diff
-
-# Branching & checking out
-cluster-git branch feature
-cluster-git checkout feature
-```
-
----
-
-## 🤝 Contribution Guidelines & Zero-Dependency Rule
-
-The fundamental mission of **Cluster** is to eliminate external dependency bloat and provide a self-contained, high-performance ecosystem.
-
-### Core Rules for Contributions:
-1. **100% Pure Cluster (`.cl`):** All new features, plumbing commands, and porcelain tools must be written purely in Cluster.
-2. **Zero Foreign Dependencies:** Absolutely no external C/C++ third-party library dependencies, no external header packages, and no platform-locked runtimes.
-3. **Compiler-Only Execution:** Every program must compile and run using **only the Cluster compiler (`cluster`)** with zero external tooling requirements.
-4. **Universal Device Portability:** Code must compile natively across all devices and architectures (x86-64, ARM64, embedded) with consistent deterministic behavior.
-
----
-
-## 🧪 Automated Test Suite
-
-Run the full 10-phase automated test suite:
-```bash
-cl run tests/test_git.cl
-```
-
----
-
-## 📜 License & Commercial Terms
-
-This software is released under the **Cluster Community & Fair-Source License (CCFL v1.0 / MIT-Conditional)**:
-
-- **100% Free for Independent & Research Use:**
-  - Individual software developers, students, educators, academic researchers, non-profits, and scientific research groups have full rights to inspect, test, run, compile, and contribute without any license fees (any modification or derivative reproduction strictly requires prior written permission, including for research).
-- **Commercial Enterprise License Required:**
-  - For-profit companies, commercial startups, corporations, and enterprise businesses utilizing Cluster Git in commercial products, SaaS services, proprietary closed-source systems, or revenue-generating operations are required to purchase a commercial license.
-  - Contact: **`zk-mohammad@proton.me`** (`mohammadzaid/(cluster)`).
+See [CONVERT_REPORT.md](CONVERT_REPORT.md) for the IR migration plan summary and upstream feature parity boundaries.
